@@ -38,6 +38,13 @@ dsh plugin --profile desktop add github:AFGSMSI/dsh-plugin-wechat-mp
 
 `--profile` 换成你实际用的 profile（桌面版默认 `desktop`）。装完在 **设置 → 插件** 里能看到它。
 
+装完要确认两件事，缺一样都会「装上了但没反应」：
+
+1. 包名出现在 profile 的 `package.json` → `dependencies` 里（`dsh plugin add` 会自动写；手工拷贝节点的请自己补）。
+2. profile 的 `cordis.patch.yml` 里有一条 `name: dsh-plugin-wechat-mp` 的 `im-wechat` 条目（配置见下一节）。
+
+loader 只认依赖清单里声明过的包：patch 里写了 `name`、但 `dependencies` 里没有，那个条目会**静默不激活**——日志里只是一行 `did not activate`，端口不会监听。
+
 ## 配置
 
 在 profile 的 `cordis.patch.yml` 里插入 IM 栈和这个适配器（端口按你的空闲端口改，8787 常被别的应用占用）：
@@ -98,6 +105,7 @@ dsh plugin --profile desktop add github:AFGSMSI/dsh-plugin-wechat-mp
 | --- | --- |
 | 后台提交 URL 报「请求超时」 | 隧道没起来，或 QUIC 被墙（换 `--protocol http2`），或路径不是 `/wechat/mp` |
 | 发消息没反应 | 看 DSH 日志里有没有 `wechat(<appId>): callback listening`；没有就是 Token 没配置、端口没监听 |
+| 插件装好了、端口却不监听 | 包没写进 profile 的 `dependencies`，loader 静默跳过该条目（见「安装」末尾两条） |
 | 报 44004 empty content | 出站报文里 `text.content` 是空串（老版本把 draft 包装对象直接塞进去了），本仓库已修 |
 | 报 45015 | 超出 48 小时服务窗口，让对方再发一条消息 |
 | 报 40001/42001 | access_token 失效，适配器会自动重取，持续报就检查 AppSecret 与 IP 白名单 |
