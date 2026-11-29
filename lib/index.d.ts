@@ -25,6 +25,12 @@ interface WechatConfig {
   apiBase: string;
   /** Characters one 客服消息 text may carry; longer answers are split on line boundaries. */
   textLimit: number;
+  /** UTF-8 bytes one 客服消息 text may carry; the API rejects anything over 2048 (measured: 2048 ok, 2108 → 45002). */
+  textBytes: number;
+  /** Outbound messages one user message buys; the API refuses the sixth with 45047 (5 per 48 h). */
+  maxParts: number;
+  /** Optional JSON-lines trace file; empty disables it. The host's own logger is not readable on a desktop run. */
+  logFile: string;
 }
 declare const Config: z<WechatConfig>;
 /** Platform nodes, drafts and request bodies of this adapter. */
@@ -51,17 +57,19 @@ interface WechatModes {
   text: Mode<WechatTypes>;
 }
 /**
- * Split a long answer on line boundaries.
+ * Split a long answer into bodies the API accepts.
  *
- * WeChat rejects a text over its own limit with 45002/45003 rather than truncating, so the split happens here:
- * cut at the last newline that leaves at least half a window, otherwise cut exactly at the limit. The leading
- * newlines of the remainder are dropped so a chunk never starts with a blank line.
+ * WeChat rejects a text over its own limit with 45002 rather than truncating, and that limit is **bytes**, not
+ * characters: the 客服消息 text caps at 2048 UTF-8 bytes, so 683 汉字 already fill it. Two budgets therefore apply —
+ * the character window from the config and the byte window measured against the API (1900 by default, leaving slack).
+ * Cuts prefer line boundaries; a line longer than the budget is cut between characters, never inside one.
  *
  * @param text - Whole answer.
  * @param limit - Characters one 客服消息 may carry.
+ * @param byteLimit - UTF-8 bytes one 客服消息 may carry.
  * @returns One or more non-empty chunks in reading order.
  */
-declare function chunkText(text: string, limit: number): string[];
+declare function chunkText(text: string, limit: number, byteLimit?: number): string[];
 /**
  * The `touser` of one body, derived from the addressed chat (`user:<openid>`).
  *
@@ -74,14 +82,18 @@ declare function recipientOf(target: Target): {
 /**
  * Build the `text` mode.
  *
- * @param config - Adapter configuration; only `textLimit` shapes the mode.
+ * @param config - Adapter configuration; `textLimit`/`textBytes`/`maxParts` shape the mode.
  * @returns The mode the bot declares as `modes.text`.
  */
-declare function createTextMode(config: Pick<WechatConfigLimit, 'textLimit'>): Mode<WechatTypes>;
+declare function createTextMode(config: Pick<WechatConfigLimit, 'textLimit' | 'textBytes' | 'maxParts'>): Mode<WechatTypes>;
 /** The slice of the adapter configuration the mode reads. */
 interface WechatConfigLimit {
   /** Characters one 客服消息 text may carry. */
   textLimit: number;
+  /** UTF-8 bytes one 客服消息 text may carry; the API caps at 2048. */
+  textBytes: number;
+  /** Outbound messages one user message buys; the API refuses the sixth with 45047. */
+  maxParts: number;
 }
 /**
  * One official account bound to the IM host.
@@ -103,6 +115,15 @@ declare class WechatBot extends Adapter<WechatConfig, WechatModes> {
   get modeOrder(): readonly ["text"];
   /** Text only for now: media would need the temporary-media upload API. */
   upload(_ref: ResourceRef, _scope: string, _ctx: PrepareContext): Promise<ResolvedResource>;
+  /**
+   * Append one JSON line to the optional trace file.
+   *
+   * A desktop host buffers its stderr and only writes it on a crash, so nothing the adapter logs is visible while
+   * it runs. `logFile` is the one channel that answers "did my message arrive, and what did the API say".
+   *
+   * @param event - Fields of the line; `event` names the kind.
+   */
+  private trace;
   resourceScope(target: Target, _kind: ResourceKind): string;
   classify(error: unknown): PlatformError;
   /**

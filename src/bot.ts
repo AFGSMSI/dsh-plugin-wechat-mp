@@ -12,6 +12,8 @@
  */
 
 import { createServer, type Server } from 'node:http'
+import { appendFileSync, mkdirSync } from 'node:fs'
+import { dirname } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import {
   Adapter, PlatformError, type InboundMessage, type PlatformErrorInit, type PrepareContext,
@@ -122,6 +124,25 @@ export class WechatBot extends Adapter<WechatConfig, WechatModes> {
     throw new PlatformError('limit', 'wechat: outbound media is not implemented', { code: 'no-media' })
   }
 
+  /**
+   * Append one JSON line to the optional trace file.
+   *
+   * A desktop host buffers its stderr and only writes it on a crash, so nothing the adapter logs is visible while
+   * it runs. `logFile` is the one channel that answers "did my message arrive, and what did the API say".
+   *
+   * @param event - Fields of the line; `event` names the kind.
+   */
+  private trace(event: Record<string, unknown>): void {
+    const file = this.config.logFile
+    if (!file) return
+    try {
+      mkdirSync(dirname(file), { recursive: true })
+      appendFileSync(file, `${new Date().toISOString()} ${JSON.stringify(event)}\n`)
+    } catch {
+ // Diagnostics must never break a message.
+    }
+  }
+
   override resourceScope(target: Target, _kind: ResourceKind): string {
     return target.chat.id
   }
@@ -161,6 +182,7 @@ export class WechatBot extends Adapter<WechatConfig, WechatModes> {
     }
     const lifetime = Math.max(60, (answer.expires_in ?? 7200) - 300) * 1000
     this._token = { value: answer.access_token, until: now + lifetime }
+    this.trace({ event: 'token', expiresIn: answer.expires_in ?? 7200 })
     return answer.access_token
   }
 
@@ -184,6 +206,7 @@ export class WechatBot extends Adapter<WechatConfig, WechatModes> {
         last = error
         const stale = PlatformError.is(error) && (error.code === 40001 || error.code === 42001)
         if ((PlatformError.is(error) && !stale) || ctx.options.signal?.aborted) break
+        this.trace({ event: 'retry', attempt: attempt + 1, error: String((error as Error)?.message ?? error) })
       }
     }
     if (last instanceof Error) throw last
@@ -198,12 +221,17 @@ export class WechatBot extends Adapter<WechatConfig, WechatModes> {
     if (ctx.options.signal) init.signal = ctx.options.signal
     const response = await this.ctx.http(url, init)
     const answer = await response.json() as SendAnswer
+    const body = textPayloadOf(payload, recipientOf(target).touser)
     if (answer.errcode) {
  // 40001/42001: the cached token is stale — drop it so the next part refreshes instead of failing the same way.
       if (answer.errcode === 40001 || answer.errcode === 42001) this._token = undefined
-      throw new PlatformError(answer.errcode === 45015 ? 'permission' : 'retryable',
+      this.trace({ event: 'refused', code: answer.errcode, errmsg: answer.errmsg ?? '', touser: body.touser,
+        chars: body.text.content.length, bytes: Buffer.byteLength(body.text.content) })
+      throw new PlatformError(answer.errcode === 45015 || answer.errcode === 45047 ? 'permission' : 'retryable',
         `wechat: send refused (${answer.errcode} ${answer.errmsg ?? ''})`, { code: answer.errcode, published: 'no' })
     }
+    this.trace({ event: 'sent', touser: body.touser, chars: body.text.content.length,
+      bytes: Buffer.byteLength(body.text.content), msgid: answer.msgid })
     return { id: String(answer.msgid ?? ''), kind: 'message', time: Date.now(), raw: answer }
   }
 
@@ -245,6 +273,7 @@ export class WechatBot extends Adapter<WechatConfig, WechatModes> {
   async accept(xml: string): Promise<void> {
     const session = this.sessionOf(xml)
     if (!session) return
+    this.trace({ event: 'inbound', chat: session.message?.chat.id, type: readXml(xml, 'MsgType'), msgId: session.event.id })
     await this.receive(session)
   }
 
@@ -289,7 +318,10 @@ export class WechatBot extends Adapter<WechatConfig, WechatModes> {
       req.on('end', () => {
  // WeChat waits 5 s and retries on a miss: acknowledge first, then hand the message to the agent.
         res.writeHead(200, { 'content-type': 'text/plain' }).end('success')
-        void this.accept(body).catch(error => this.ctx.logger.warn('wechat: inbound failed', error))
+        void this.accept(body).catch(error => {
+          this.trace({ event: 'inbound-error', error: String((error as Error)?.message ?? error) })
+          this.ctx.logger.warn('wechat: inbound failed', error)
+        })
       })
     })
     this._server = server
@@ -298,6 +330,7 @@ export class WechatBot extends Adapter<WechatConfig, WechatModes> {
       server.listen(port, host, () => resolve())
     })
     this.ctx.logger.info('wechat(%s): callback listening on %s', this.config.appId, this.callbackUrl())
+    this.trace({ event: 'listen', url: this.callbackUrl(), appId: this.config.appId })
     this.online()
   }
 

@@ -35,27 +35,51 @@ export interface WechatModes {
 }
 
 /**
- * Split a long answer on line boundaries.
+ * Split a long answer into bodies the API accepts.
  *
- * WeChat rejects a text over its own limit with 45002/45003 rather than truncating, so the split happens here:
- * cut at the last newline that leaves at least half a window, otherwise cut exactly at the limit. The leading
- * newlines of the remainder are dropped so a chunk never starts with a blank line.
+ * WeChat rejects a text over its own limit with 45002 rather than truncating, and that limit is **bytes**, not
+ * characters: the 客服消息 text caps at 2048 UTF-8 bytes, so 683 汉字 already fill it. Two budgets therefore apply —
+ * the character window from the config and the byte window measured against the API (1900 by default, leaving slack).
+ * Cuts prefer line boundaries; a line longer than the budget is cut between characters, never inside one.
  *
  * @param text - Whole answer.
  * @param limit - Characters one 客服消息 may carry.
+ * @param byteLimit - UTF-8 bytes one 客服消息 may carry.
  * @returns One or more non-empty chunks in reading order.
  */
-export function chunkText(text: string, limit: number): string[] {
-  if (text.length <= limit) return [text]
-  const chunks: string[] = []
-  let rest = text
-  while (rest.length > limit) {
-    let cut = rest.lastIndexOf('\n', limit)
-    if (cut < limit / 2) cut = limit
-    chunks.push(rest.slice(0, cut))
-    rest = rest.slice(cut).replace(/^\n+/, '')
+export function chunkText(text: string, limit: number, byteLimit = Number.POSITIVE_INFINITY): string[] {
+  const fits = (chunk: string) => chunk.length <= limit && Buffer.byteLength(chunk) <= byteLimit
+  if (fits(text)) return [text]
+ // Pieces first: every line that fits stands alone, every line that does not is cut on character boundaries.
+  const pieces: string[] = []
+  for (const line of text.split('\n')) {
+    if (fits(line)) {
+      pieces.push(line)
+      continue
+    }
+    let buf = ''
+    for (const char of line) {
+      if (buf && !fits(buf + char)) {
+        pieces.push(buf)
+        buf = ''
+      }
+      buf += char
+    }
+    if (buf) pieces.push(buf)
   }
-  if (rest) chunks.push(rest)
+ // Then pack neighbouring pieces back together, so an answer that barely misses still yields one extra chunk.
+  const chunks: string[] = []
+  let cur = ''
+  for (const piece of pieces) {
+    const candidate = cur ? `${cur}\n${piece}` : piece
+    if (cur && !fits(candidate)) {
+      chunks.push(cur)
+      cur = piece
+    } else {
+      cur = candidate
+    }
+  }
+  if (cur) chunks.push(cur)
   return chunks
 }
 
@@ -70,13 +94,26 @@ export function recipientOf(target: Target): { touser?: string } {
   return openid ? { touser: openid } : {}
 }
 
+/** Cut a string at a UTF-8 byte budget, never inside a character. */
+function cutToBytes(text: string, limit: number): string {
+  let out = ''
+  let bytes = 0
+  for (const char of text) {
+    const size = Buffer.byteLength(char)
+    if (bytes + size > limit) break
+    out += char
+    bytes += size
+  }
+  return out
+}
+
 /**
  * Build the `text` mode.
  *
- * @param config - Adapter configuration; only `textLimit` shapes the mode.
+ * @param config - Adapter configuration; `textLimit`/`textBytes`/`maxParts` shape the mode.
  * @returns The mode the bot declares as `modes.text`.
  */
-export function createTextMode(config: Pick<WechatConfigLimit, 'textLimit'>): Mode<WechatTypes> {
+export function createTextMode(config: Pick<WechatConfigLimit, 'textLimit' | 'textBytes' | 'maxParts'>): Mode<WechatTypes> {
   const elements = new ElementRegistry<WechatTypes>()
     .register('text', el => el.attrs.content ?? '')
     .register('p', (el, ctx) => `\n${ctx.render(el.children).join('')}`)
@@ -88,7 +125,15 @@ export function createTextMode(config: Pick<WechatConfigLimit, 'textLimit'>): Mo
  // `assemble` yields the drafts — plain text, one per chunk; `serialize` turns each draft into a request body.
     assemble: (nodes) => {
       const text = nodes.join('').replace(/\n{3,}/g, '\n\n').trim()
-      return text ? chunkText(text, config.textLimit) : []
+      if (!text) return []
+      const parts = chunkText(text, config.textLimit, config.textBytes)
+ // One user message buys five outbound 客服消息 per 48 h (else 45047); keep the last one inside the budget anyway.
+      if (parts.length <= config.maxParts) return parts
+      const note = `\n（这条回复过长，后面 ${parts.length - config.maxParts} 段已省略）`
+      const head = parts.slice(0, config.maxParts - 1)
+      const tail = cutToBytes(parts.slice(config.maxParts - 1).join('\n'),
+        Math.max(0, config.textBytes - Buffer.byteLength(note)))
+      return [...head, `${tail}${note}`]
     },
  // `core.prepare()` hands `serialize` a `{ draft, resolved }` wrapper, so the characters are `msg.draft`;
  // writing the wrapper itself into `text.content` is what WeChat answers 44004 (empty content) to.
@@ -104,4 +149,8 @@ export function createTextMode(config: Pick<WechatConfigLimit, 'textLimit'>): Mo
 interface WechatConfigLimit {
   /** Characters one 客服消息 text may carry. */
   textLimit: number
+  /** UTF-8 bytes one 客服消息 text may carry; the API caps at 2048. */
+  textBytes: number
+  /** Outbound messages one user message buys; the API refuses the sixth with 45047. */
+  maxParts: number
 }

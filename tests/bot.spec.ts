@@ -1,4 +1,7 @@
 /** The adapter shell: identity, lifecycle, callback verification and envelope decoding. */
+import { readFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import { PlatformError, Status } from '@deepseek-ai/cordis-plugin-im-core'
 import { signatureOf } from '../src/xml.ts'
@@ -140,6 +143,18 @@ describe('outbound send', () => {
       { chat: { id: 'user:oPv1-2zIQr45twmvsPOpdUTHeGnI', type: 'direct' } }, sendCtx)
     expect(sends).toBe(2)
     expect(part.id).toBe('7')
+  })
+  it('writes a JSON line trace when logFile is set', async () => {
+    const logFile = join(tmpdir(), `wechat-trace-${Date.now()}-${Math.random().toString(16).slice(2)}.jsonl`)
+    const { bot } = await mountWechat({ logFile }, (url) => {
+      if (url.pathname.endsWith('/token')) return Response.json({ access_token: 'tok', expires_in: 7200 })
+      return Response.json({ errcode: 0, msgid: 9 })
+    })
+    await bot.sendPayload({ msgtype: 'text', text: { content: '追踪' } },
+      { chat: { id: 'user:oPv1-2zIQr45twmvsPOpdUTHeGnI', type: 'direct' } }, sendCtx)
+    const trace = readFileSync(logFile, 'utf8')
+    expect(trace).toContain('"event":"sent"')
+    expect(trace).toContain('"chars":2')
   })
 })
 
