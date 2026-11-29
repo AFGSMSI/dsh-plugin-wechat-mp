@@ -354,11 +354,14 @@ export class WechatBot extends Adapter<WechatConfig, WechatModes> {
       let body = ''
       req.on('data', (part: Buffer) => { body += part.toString() })
       req.on('end', () => {
- // WeChat waits 5 s and retries on a miss: acknowledge first, then hand the message to the agent.
+ // WeChat waits 5 s and retries on a miss: acknowledge first, then hand the message to the agent. The hand-off goes
+ // through setImmediate, so a cold session load (which blocks this thread for seconds) cannot delay the ack flush.
         res.writeHead(200, { 'content-type': 'text/plain' }).end('success')
-        void this.accept(body).catch(error => {
-          this.trace({ event: 'inbound-error', error: String((error as Error)?.message ?? error) })
-          this.ctx.logger.warn('wechat: inbound failed', error)
+        setImmediate(() => {
+          void this.accept(body).catch(error => {
+            this.trace({ event: 'inbound-error', error: String((error as Error)?.message ?? error) })
+            this.ctx.logger.warn('wechat: inbound failed', error)
+          })
         })
       })
     })
