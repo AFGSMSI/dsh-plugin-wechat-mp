@@ -45,6 +45,8 @@ dsh plugin --profile desktop add github:AFGSMSI/dsh-plugin-wechat-mp
 
 loader 只认依赖清单里声明过的包：patch 里写了 `name`、但 `dependencies` 里没有，那个条目会**静默不激活**——日志里只是一行 `did not activate`，端口不会监听。
 
+改完这两处要**重启宿主**（关掉 DSH 再打开），不要只靠热重载：实测热重载只换掉适配器这一层，`im` 宿主不会重新绑定 `satori/receive`，回调照常回 `success`，但消息被静默丢弃（没有会话、没有回复、也没有报错）。
+
 ## 配置
 
 在 profile 的 `cordis.patch.yml` 里插入 IM 栈和这个适配器（端口按你的空闲端口改，8787 常被别的应用占用）：
