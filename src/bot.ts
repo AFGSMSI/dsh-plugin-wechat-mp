@@ -44,6 +44,24 @@ interface CachedToken {
   until: number
 }
 
+/** Attempts one outbound part gets when the network drops it; a lost request was never published. */
+const SEND_ATTEMPTS = 3
+/** Wait before the second and third attempt, in milliseconds. */
+const RETRY_BACKOFF_MS = [400, 1200]
+
+/**
+ * Wait, but wake up early when the publication is cancelled.
+ *
+ * @param ms - Milliseconds to wait.
+ * @param signal - Aborts the wait.
+ */
+function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(resolve, ms)
+    signal?.addEventListener('abort', () => { clearTimeout(timer); resolve() }, { once: true })
+  })
+}
+
 /** Narrow an unknown JSON answer to an object without asserting a shape. */
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null
@@ -146,8 +164,34 @@ export class WechatBot extends Adapter<WechatConfig, WechatModes> {
     return answer.access_token
   }
 
-  /** One `cgi-bin/message/custom/send` call. */
+  /**
+   * Send one part, retrying a dropped request.
+   *
+   * The callback is acknowledged before the agent turn, so nothing replays a lost send for us: a `fetch failed`
+   * that leaves the receipt `uncertain` is retried here, because the request never reached WeChat. A platform
+   * refusal (44004, 45015 …) is final, except a stale token (40001/42001) — the cache is already dropped, so the
+   * next attempt carries a fresh one.
+   */
   override async sendPayload(payload: unknown, target: Target, ctx: SendContext): Promise<SentPart> {
+    let last: unknown
+    for (let attempt = 0; attempt < SEND_ATTEMPTS; attempt++) {
+      if (ctx.options.signal?.aborted) break
+      if (attempt > 0) await sleep(RETRY_BACKOFF_MS[attempt - 1] ?? RETRY_BACKOFF_MS.at(-1)!, ctx.options.signal)
+      if (ctx.options.signal?.aborted) break
+      try {
+        return await this.sendOnce(payload, target, ctx)
+      } catch (error) {
+        last = error
+        const stale = PlatformError.is(error) && (error.code === 40001 || error.code === 42001)
+        if ((PlatformError.is(error) && !stale) || ctx.options.signal?.aborted) break
+      }
+    }
+    if (last instanceof Error) throw last
+    throw new PlatformError('retryable', 'wechat: send cancelled', { published: 'no' })
+  }
+
+  /** One attempt: token, `cgi-bin/message/custom/send`, answer classification. */
+  private async sendOnce(payload: unknown, target: Target, ctx: SendContext): Promise<SentPart> {
     const token = await this.accessToken(ctx.options.signal)
     const url = `${this.config.apiBase}/cgi-bin/message/custom/send?access_token=${encodeURIComponent(token)}`
     const init: Http.RequestConfig = { method: 'POST', data: textPayloadOf(payload, recipientOf(target).touser) }

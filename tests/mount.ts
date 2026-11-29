@@ -14,15 +14,21 @@ afterEach(async () => {
 /**
  * Mount the adapter on a fresh context with an ephemeral callback port.
  * @param input - configuration overrides.
+ * @param http - optional interception of the shared HTTP client; return `undefined` to let the request fail.
  * @returns The context, the mounted bot and the validated configuration.
  */
-export async function mountWechat(input: Partial<WechatConfig> = {}) {
+export async function mountWechat(
+  input: Partial<WechatConfig> = {},
+  http?: (url: URL, init: RequestInit) => Response | undefined | Promise<Response | undefined>,
+) {
   const ctx = new Context()
   contexts.push(ctx)
   await ctx.plugin(Http)
   await ctx.plugin(Satori)
- // The HTTP plugin has no business in these tests: any real request fails the test.
-  ctx.on('http/fetch', () => {
+ // The HTTP plugin has no business in these tests: a request outside the injected handler fails the test.
+  ctx.on('http/fetch', async (url, init) => {
+    const answer = await http?.(url, init as unknown as RequestInit)
+    if (answer) return answer
     throw new Error('unexpected network request')
   })
   const config: WechatConfig = Config({

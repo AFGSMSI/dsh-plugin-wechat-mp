@@ -112,8 +112,17 @@ declare class WechatBot extends Adapter<WechatConfig, WechatModes> {
    * @returns The token every `cgi-bin` call carries.
    */
   accessToken(signal?: AbortSignal): Promise<string>;
-  /** One `cgi-bin/message/custom/send` call. */
+  /**
+   * Send one part, retrying a dropped request.
+   *
+   * The callback is acknowledged before the agent turn, so nothing replays a lost send for us: a `fetch failed`
+   * that leaves the receipt `uncertain` is retried here, because the request never reached WeChat. A platform
+   * refusal (44004, 45015 …) is final, except a stale token (40001/42001) — the cache is already dropped, so the
+   * next attempt carries a fresh one.
+   */
   sendPayload(payload: unknown, target: Target, ctx: SendContext): Promise<SentPart>;
+  /** One attempt: token, `cgi-bin/message/custom/send`, answer classification. */
+  private sendOnce;
   /**
    * Turn one callback envelope into the session the IM host admits.
    *

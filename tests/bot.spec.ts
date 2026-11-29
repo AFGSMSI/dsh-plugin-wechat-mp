@@ -95,6 +95,54 @@ describe('WechatBot shell', () => {
   })
 })
 
+describe('outbound send', () => {
+  /** A publication context with no cancellation. */
+  const sendCtx = { options: {} } as never
+
+  it('retries a dropped request instead of leaving the receipt uncertain', async () => {
+    let sends = 0
+    const { bot } = await mountWechat({}, (url) => {
+      if (url.pathname.endsWith('/token')) return Response.json({ access_token: 'tok', expires_in: 7200 })
+      sends += 1
+ // The first attempt is the `fetch failed` that used to end as an `uncertain` receipt.
+      if (sends === 1) throw new TypeError('fetch failed')
+      return Response.json({ errcode: 0, errmsg: 'ok', msgid: 42 })
+    })
+    const part = await bot.sendPayload({ msgtype: 'text', text: { content: '你好' } },
+      { chat: { id: 'user:oPv1-2zIQr45twmvsPOpdUTHeGnI', type: 'direct' } }, sendCtx)
+    expect(sends).toBe(2)
+    expect(part.id).toBe('42')
+  })
+
+  it('does not retry a platform refusal', async () => {
+    let sends = 0
+    const { bot } = await mountWechat({}, (url) => {
+      if (url.pathname.endsWith('/token')) return Response.json({ access_token: 'tok', expires_in: 7200 })
+      sends += 1
+      return Response.json({ errcode: 44004, errmsg: 'empty content' })
+    })
+    await expect(bot.sendPayload({ msgtype: 'text', text: { content: '' } },
+      { chat: { id: 'user:oPv1-2zIQr45twmvsPOpdUTHeGnI', type: 'direct' } }, sendCtx))
+      .rejects.toMatchObject({ kind: 'retryable', code: 44004 })
+    expect(sends).toBe(1)
+  })
+
+  it('refreshes a stale token and sends once more', async () => {
+    let sends = 0
+    const tokens = ['stale', 'fresh']
+    const { bot } = await mountWechat({}, (url) => {
+      if (url.pathname.endsWith('/token')) return Response.json({ access_token: tokens.shift(), expires_in: 7200 })
+      sends += 1
+ // The cached token is rejected once, then the refreshed one succeeds.
+      return Response.json(sends === 1 ? { errcode: 40001, errmsg: 'invalid credential' } : { errcode: 0, msgid: 7 })
+    })
+    const part = await bot.sendPayload({ msgtype: 'text', text: { content: '你好' } },
+      { chat: { id: 'user:oPv1-2zIQr45twmvsPOpdUTHeGnI', type: 'direct' } }, sendCtx)
+    expect(sends).toBe(2)
+    expect(part.id).toBe('7')
+  })
+})
+
 describe('envelope decoding', () => {
   it('turns a text callback into one direct session', async () => {
     const { bot } = await mountWechat()

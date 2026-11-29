@@ -108,6 +108,8 @@ loader 只认依赖清单里声明过的包：patch 里写了 `name`、但 `depe
 | 后台提交 URL 报「请求超时」 | 隧道没起来，或 QUIC 被墙（换 `--protocol http2`），或路径不是 `/wechat/mp` |
 | 发消息没反应 | 看 DSH 日志里有没有 `wechat(<appId>): callback listening`；没有就是 Token 没配置、端口没监听 |
 | 插件装好了、端口却不监听 | 包没写进 profile 的 `dependencies`，loader 静默跳过该条目（见「安装」末尾两条） |
+| 昨天还好、今天端口不监听 | `dependencies` 里那条 `file:` 指向的目录被桌面产物重建清掉了；把插件放进 profile 自己的目录（如 `profiles/desktop/plugins/dsh-plugin-wechat-mp`）再指过去 |
+| 回执偶尔 `uncertain`（`fetch ... failed`） | 出站请求被网络丢掉；本插件对网络失败重试 3 次（400/1200 ms 退避），平台明确拒绝不重试 |
 | 报 44004 empty content | 出站报文里 `text.content` 是空串（老版本把 draft 包装对象直接塞进去了），本仓库已修 |
 | 报 45015 | 超出 48 小时服务窗口，让对方再发一条消息 |
 | 报 40001/42001 | access_token 失效，适配器会自动重取，持续报就检查 AppSecret 与 IP 白名单 |
