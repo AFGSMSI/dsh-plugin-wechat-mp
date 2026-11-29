@@ -112,7 +112,7 @@ describe('outbound send', () => {
       return Response.json({ errcode: 0, errmsg: 'ok', msgid: 42 })
     })
     const part = await bot.sendPayload({ msgtype: 'text', text: { content: '你好' } },
-      { chat: { id: 'user:oPv1-2zIQr45twmvsPOpdUTHeGnI', type: 'direct' } }, sendCtx)
+      { chat: { id: 'user:oPv1-2zIQr45twmvsPOpdUTHeGnI', type: 'direct' as const } }, sendCtx)
     expect(sends).toBe(2)
     expect(part.id).toBe('42')
   })
@@ -125,7 +125,7 @@ describe('outbound send', () => {
       return Response.json({ errcode: 44004, errmsg: 'empty content' })
     })
     await expect(bot.sendPayload({ msgtype: 'text', text: { content: '' } },
-      { chat: { id: 'user:oPv1-2zIQr45twmvsPOpdUTHeGnI', type: 'direct' } }, sendCtx))
+      { chat: { id: 'user:oPv1-2zIQr45twmvsPOpdUTHeGnI', type: 'direct' as const } }, sendCtx))
       .rejects.toMatchObject({ kind: 'retryable', code: 44004 })
     expect(sends).toBe(1)
   })
@@ -140,7 +140,7 @@ describe('outbound send', () => {
       return Response.json(sends === 1 ? { errcode: 40001, errmsg: 'invalid credential' } : { errcode: 0, msgid: 7 })
     })
     const part = await bot.sendPayload({ msgtype: 'text', text: { content: '你好' } },
-      { chat: { id: 'user:oPv1-2zIQr45twmvsPOpdUTHeGnI', type: 'direct' } }, sendCtx)
+      { chat: { id: 'user:oPv1-2zIQr45twmvsPOpdUTHeGnI', type: 'direct' as const } }, sendCtx)
     expect(sends).toBe(2)
     expect(part.id).toBe('7')
   })
@@ -151,10 +151,44 @@ describe('outbound send', () => {
       return Response.json({ errcode: 0, msgid: 9 })
     })
     await bot.sendPayload({ msgtype: 'text', text: { content: '追踪' } },
-      { chat: { id: 'user:oPv1-2zIQr45twmvsPOpdUTHeGnI', type: 'direct' } }, sendCtx)
+      { chat: { id: 'user:oPv1-2zIQr45twmvsPOpdUTHeGnI', type: 'direct' as const } }, sendCtx)
     const trace = readFileSync(logFile, 'utf8')
     expect(trace).toContain('"event":"sent"')
     expect(trace).toContain('"chars":2')
+  })
+  it('refuses locally once the five-message budget is spent', async () => {
+    let sends = 0
+    const { bot } = await mountWechat({}, (url) => {
+      if (url.pathname.endsWith('/token')) return Response.json({ access_token: 'tok', expires_in: 7200 })
+      sends += 1
+      return Response.json({ errcode: 0, msgid: sends })
+    })
+    const target = { chat: { id: 'user:oPv1-2zIQr45twmvsPOpdUTHeGnI', type: 'direct' as const } }
+    for (let i = 0; i < 5; i++) {
+      await bot.sendPayload({ msgtype: 'text', text: { content: `第${i + 1}条` } }, target, sendCtx)
+    }
+    await expect(bot.sendPayload({ msgtype: 'text', text: { content: '第6条' } }, target, sendCtx))
+      .rejects.toMatchObject({ kind: 'permission', code: 45047 })
+ // The sixth part never reaches the API: the local counter already knows the answer.
+    expect(sends).toBe(5)
+  })
+
+  it('opens a fresh budget when the follower writes again', async () => {
+    let sends = 0
+    const { bot } = await mountWechat({}, (url) => {
+      if (url.pathname.endsWith('/token')) return Response.json({ access_token: 'tok', expires_in: 7200 })
+      sends += 1
+      return Response.json({ errcode: 0, msgid: sends })
+    })
+    const target = { chat: { id: 'user:oPv1-2zIQr45twmvsPOpdUTHeGnI', type: 'direct' as const } }
+    for (let i = 0; i < 5; i++) {
+      await bot.sendPayload({ msgtype: 'text', text: { content: `第${i + 1}条` } }, target, sendCtx)
+    }
+    const receive = vi.spyOn(bot, 'receive').mockResolvedValue(undefined as never)
+    await bot.accept(envelope)
+    expect(receive).toHaveBeenCalledTimes(1)
+    const part = await bot.sendPayload({ msgtype: 'text', text: { content: '新一轮' } }, target, sendCtx)
+    expect(part.id).toBe('6')
   })
 })
 

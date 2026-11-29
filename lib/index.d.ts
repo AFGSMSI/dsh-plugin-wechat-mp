@@ -109,6 +109,10 @@ declare class WechatBot extends Adapter<WechatConfig, WechatModes> {
   private _modes;
   private _server;
   private _token;
+  /** Outbound parts already sent per follower inside the current 48 h window. */
+  private _sent;
+  /** The window the platform allows: one user message buys five 客服消息 for 48 hours. */
+  private static readonly QUOTA_WINDOW_MS;
   constructor(ctx: Context, config: WechatConfig);
   /** The `text` mode, built on first use. */
   get modes(): WechatModes;
@@ -142,6 +146,14 @@ declare class WechatBot extends Adapter<WechatConfig, WechatModes> {
    * next attempt carries a fresh one.
    */
   sendPayload(payload: unknown, target: Target, ctx: SendContext): Promise<SentPart>;
+  /** Give back the slot of a part the platform refused for a reason other than quota. */
+  private refundQuota; /**
+   * Count one outbound part against the follower's window, refusing locally what the API would refuse with 45047.
+   *
+   * The platform rule is per user message: five 客服消息 in 48 hours. Counting here spares an API round-trip on a
+   * quota that is already gone, and keeps a partial answer from burning the remaining budget on retries.
+   */
+  private consumeQuota;
   /** One attempt: token, `cgi-bin/message/custom/send`, answer classification. */
   private sendOnce;
   /**

@@ -104,6 +104,11 @@ export class WechatBot extends Adapter<WechatConfig, WechatModes> {
   private _modes: WechatModes | undefined
   private _server: Server | undefined
   private _token: CachedToken | undefined
+  /** Outbound parts already sent per follower inside the current 48 h window. */
+  private _sent = new Map<string, { used: number, since: number }>()
+
+  /** The window the platform allows: one user message buys five 客服消息 for 48 hours. */
+  private static readonly QUOTA_WINDOW_MS = 48 * 60 * 60 * 1000
 
   constructor(ctx: Context, config: WechatConfig) {
     super(ctx, config, { id: `wechat:${config.appId}`, platform: 'wechat' })
@@ -213,16 +218,46 @@ export class WechatBot extends Adapter<WechatConfig, WechatModes> {
     throw new PlatformError('retryable', 'wechat: send cancelled', { published: 'no' })
   }
 
+  /** Give back the slot of a part the platform refused for a reason other than quota. */
+  private refundQuota(touser: string | undefined): void {
+    if (!touser) return
+    const entry = this._sent.get(touser)
+    if (entry && entry.used > 0) entry.used -= 1
+  }  /**
+   * Count one outbound part against the follower's window, refusing locally what the API would refuse with 45047.
+   *
+   * The platform rule is per user message: five 客服消息 in 48 hours. Counting here spares an API round-trip on a
+   * quota that is already gone, and keeps a partial answer from burning the remaining budget on retries.
+   */
+  private consumeQuota(touser: string | undefined, maxParts: number): void {
+    if (!touser) return
+    const now = Date.now()
+    let entry = this._sent.get(touser)
+    if (!entry || now - entry.since > WechatBot.QUOTA_WINDOW_MS) {
+      entry = { used: 0, since: now }
+      this._sent.set(touser, entry)
+    }
+    if (entry.used >= maxParts) {
+      this.trace({ event: 'quota-exhausted', touser, used: entry.used, maxParts })
+      throw new PlatformError('permission', 'wechat: quota exhausted (5 per 48 h)', { code: 45047, published: 'no' })
+    }
+    entry.used += 1
+  }
+
+
   /** One attempt: token, `cgi-bin/message/custom/send`, answer classification. */
   private async sendOnce(payload: unknown, target: Target, ctx: SendContext): Promise<SentPart> {
+    const body = textPayloadOf(payload, recipientOf(target).touser)
+    this.consumeQuota(body.touser, this.config.maxParts)
     const token = await this.accessToken(ctx.options.signal)
     const url = `${this.config.apiBase}/cgi-bin/message/custom/send?access_token=${encodeURIComponent(token)}`
-    const init: Http.RequestConfig = { method: 'POST', data: textPayloadOf(payload, recipientOf(target).touser) }
+    const init: Http.RequestConfig = { method: 'POST', data: body }
     if (ctx.options.signal) init.signal = ctx.options.signal
     const response = await this.ctx.http(url, init)
     const answer = await response.json() as SendAnswer
-    const body = textPayloadOf(payload, recipientOf(target).touser)
     if (answer.errcode) {
+ // A refusal that is not about the quota (a malformed body, a stale token) should not eat a message slot.
+      if (answer.errcode !== 45047) this.refundQuota(body.touser)
  // 40001/42001: the cached token is stale — drop it so the next part refreshes instead of failing the same way.
       if (answer.errcode === 40001 || answer.errcode === 42001) this._token = undefined
       this.trace({ event: 'refused', code: answer.errcode, errmsg: answer.errmsg ?? '', touser: body.touser,
@@ -273,6 +308,9 @@ export class WechatBot extends Adapter<WechatConfig, WechatModes> {
   async accept(xml: string): Promise<void> {
     const session = this.sessionOf(xml)
     if (!session) return
+ // Platform rule: every user message opens a fresh five-message budget for the next 48 hours.
+    const openid = session.message?.chat.id.replace(/^user:/, '')
+    if (openid) this._sent.set(openid, { used: 0, since: Date.now() })
     this.trace({ event: 'inbound', chat: session.message?.chat.id, type: readXml(xml, 'MsgType'), msgId: session.event.id })
     await this.receive(session)
   }
