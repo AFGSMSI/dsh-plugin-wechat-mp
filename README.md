@@ -1,0 +1,118 @@
+# dsh-plugin-wechat-mp
+
+一个给 **DeepSeek Harness** 用的**微信公众号（含测试号）** IM 适配器。你在自己的微信里给公众号发一句话，微信把它回调到本机，DSH 的 agent 处理完，再用**客服消息**接口把回答发回你的微信。
+
+个人微信号没有官方接口，公众号是唯一合规路径。一个测试号就够用，不需要认证、不需要企业主体。
+
+## 它做什么
+
+```
+你的微信 ──发消息──▶ 公众号 ──回调(签名 GET/POST)──▶ 本机 dsh-wechat（8765/8790 任意端口）
+                                                        │
+                                                        ▼
+                                              IM host ──▶ agent（跑在你选的 cwd）
+                                                        │
+你的微信 ◀──客服消息 text── cgi-bin/message/custom/send ◀┘
+```
+
+- 一个会话 = 一个关注者，聊天 id 是 `user:<openid>`，bot id 是 `wechat:<appId>`。
+- 只走文本：入站语音取它的 `Recognition` 文字，图片/事件变成占位符；出站不支持图片（要临时素材上传接口）。
+- 长回答按行边界切成多条客服消息（默认 1800 字上限）。
+- 48 小时服务窗口：对方必须先说话，窗口外的主动推送会被微信拒绝（45015）。
+
+## 安装
+
+需要 DSH `>= 0.2.3-alpha.3`（IM host 的 `Adapter` 契约从这个版本起稳定）。
+
+从 npm（发布后）：
+
+```bash
+dsh plugin --profile desktop add dsh-plugin-wechat-mp
+```
+
+直接从 Git 装：
+
+```bash
+dsh plugin --profile desktop add github:AFGSMSI/dsh-plugin-wechat-mp
+```
+
+`--profile` 换成你实际用的 profile（桌面版默认 `desktop`）。装完在 **设置 → 插件** 里能看到它。
+
+## 配置
+
+在 profile 的 `cordis.patch.yml` 里插入 IM 栈和这个适配器（端口按你的空闲端口改，8787 常被别的应用占用）：
+
+```yaml
+- insert:
+    - id: im-http
+      name: '@deepseek-ai/cordis-plugin-http'
+      isolate: http:im
+    - id: im-core
+      name: '@deepseek-ai/cordis-plugin-im-core'
+      isolate: http:im
+    - id: im
+      name: '@deepseek-ai/dsh-im'
+      isolate: http:im
+      config:
+        sources:
+          - id: wechat
+            bot: wechat:wx你的AppID
+            # 只有列在这里的 openid 能指挥这台电脑，务必填上，否则任何扫到测试号的人都能用
+            users:
+              - o你的openid
+            writable: true
+        defaultDispatch:
+          agentPreset: standard
+          provider: deepseek-official
+          model: deepseek-flash
+          cwd: D:\path\to\a\workspace
+    - id: im-wechat
+      name: dsh-plugin-wechat-mp
+      inject: [im]
+      isolate: http:im
+      config:
+        appId: wx你的AppID
+        appSecret: 你的AppSecret
+        token: 你填在公众号后台的那个Token
+        host: 127.0.0.1
+        port: 8790
+        path: /wechat/mp
+```
+
+三个凭据都在 **公众号后台 → 设置与开发 → 基本配置**：AppID、AppSecret，以及「服务器配置」里的 Token。
+
+## 公众号后台
+
+1. **设置与开发 → 基本配置 → 服务器配置**：URL 填公网可达的回调地址，例如 `https://<隧道域名>/wechat/mp`，Token 与配置里一致，消息加解密方式选**明文模式**。
+2. 提交时微信会发一个签名 GET，适配器回 `echostr` 即通过。
+3. 本机没有公网 IP 就用隧道（cloudflared / cpolar / frp）。cloudflared 的 quick tunnel 默认 QUIC 在国内多数网络不通，加 `--protocol http2`。
+4. 测试号在「接口配置信息」里同样填 URL 和 Token，然后用自己的微信关注它。
+
+## 安全
+
+适配器本身不做鉴权以外的访问控制：**能发消息进来的人就能指挥这台机器的 agent**。所以 `im` 的 `sources.users` 白名单是必须项，不是可选项。想再收窄，可以在 `defaultDispatch` 上用 `restrict` 只放行需要的工具。
+
+## 排障
+
+| 现象 | 原因 |
+| --- | --- |
+| 后台提交 URL 报「请求超时」 | 隧道没起来，或 QUIC 被墙（换 `--protocol http2`），或路径不是 `/wechat/mp` |
+| 发消息没反应 | 看 DSH 日志里有没有 `wechat(<appId>): callback listening`；没有就是 Token 没配置、端口没监听 |
+| 报 44004 empty content | 出站报文里 `text.content` 是空串（老版本把 draft 包装对象直接塞进去了），本仓库已修 |
+| 报 45015 | 超出 48 小时服务窗口，让对方再发一条消息 |
+| 报 40001/42001 | access_token 失效，适配器会自动重取，持续报就检查 AppSecret 与 IP 白名单 |
+
+## 开发
+
+```bash
+npm install
+npm test        # vitest，离线：不碰网络，回调用本机回环
+npm run typecheck
+npm run build   # tsdown → lib/index.js + lib/index.d.ts
+```
+
+源码结构与官方 `vendor/im/adapter-qq` 对齐：`config.ts`（schema）、`xml.ts`（签名与 XML）、`mode.ts`（text 模式与分段）、`bot.ts`（回调、token、发送）。
+
+## 许可
+
+MIT。

@@ -1,0 +1,65 @@
+{
+  "name": "dsh-plugin-wechat-mp",
+  "version": "0.1.0",
+  "description": "WeChat Official Account (公众号 / 测试号) adapter for DeepSeek Harness: follower messages arrive on a callback URL, answers leave through the 客服消息 API",
+  "type": "module",
+  "main": "lib/index.js",
+  "types": "lib/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./lib/index.d.ts",
+      "default": "./lib/index.js"
+    },
+    "./icon": "./assets/wechat.svg",
+    "./package.json": "./package.json"
+  },
+  "icon": "./assets/wechat.svg",
+  "files": [
+    "lib",
+    "assets/wechat.svg",
+    "README.md",
+    "LICENSE"
+  ],
+  "keywords": [
+    "dsh-plugin",
+    "deepseek-harness",
+    "wechat",
+    "wechat-official-account",
+    "im-adapter"
+  ],
+  "engines": {
+    "dsh": ">=0.2.3-alpha.3"
+  },
+  "scripts": {
+    "build": "tsdown",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/AFGSMSI/dsh-plugin-wechat-mp.git"
+  },
+  "peerDependencies": {
+    "@deepseek-ai/cordis": "^4.2.0-alpha.2",
+    "@deepseek-ai/cordis-plugin-http": "^1.6.1-alpha.2",
+    "@deepseek-ai/cordis-plugin-im-core": "^5.0.1-alpha.2",
+    "@deepseek-ai/satori-element": "^4.0.1-alpha.2"
+  },
+  "dependencies": {
+    "@deepseek-ai/schemastery": "^3.19.0"
+  },
+  "devDependencies": {
+    "@deepseek-ai/cordis": "^4.2.0-alpha.2",
+    "@deepseek-ai/cordis-plugin-http": "^1.6.1-alpha.2",
+    "@deepseek-ai/cordis-plugin-im-core": "^5.0.1-alpha.2",
+    "@deepseek-ai/satori-element": "^4.0.1-alpha.2",
+    "@types/node": "^24.0.0",
+    "tsdown": "^0.22.2",
+    "typescript": "^5.9.0",
+    "vitest": "^4.1.0"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}
