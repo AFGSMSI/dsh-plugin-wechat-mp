@@ -1,7 +1,7 @@
 {
   "name": "dsh-plugin-wechat-mp",
   "version": "0.1.0",
-  "description": "WeChat Official Account (公众号 / 测试号) adapter for DeepSeek Harness: follower messages arrive on a callback URL, answers leave through the 客服消息 API",
+  "description": "WeChat Official Account (公众号 / 测试号) adapter for DeepSeek Harness — personal, experimental use only: needs a public callback URL, WeChat's 5-per-48h reply quota applies",
   "type": "module",
   "main": "lib/index.js",
   "types": "lib/index.d.ts",

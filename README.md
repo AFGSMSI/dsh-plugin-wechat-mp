@@ -4,6 +4,25 @@
 
 个人微信号没有官方接口，公众号是唯一合规路径。一个测试号就够用，不需要认证、不需要企业主体。
 
+## 先说清楚：这是**自用 / 实验性**插件，不是能分发的产品功能
+
+**不要指望装上就能用。** 它需要一台常开的电脑、一个公网回调地址、公众号后台的手工配置，还顶着微信客服消息的硬限制。把下面四条成本看完再决定要不要给「别人」用：
+
+1. **公网入口得自己解决。** 微信只会往你给的 URL 回连，本机没有公网 IP 就必须开隧道。实测：cloudflared quick tunnel 重启就换域名（要回公众号后台重填），同一出口 IP 短时间反复建洞会被 **HTTP 429** 限流，隧道进程起来也未必解析；要稳定只能用 Cloudflare 命名隧道（需账号 + 自有域名）或自己的服务器。
+2. **公众号后台要手工配。** 测试号或正式号 → 服务器配置填 URL、填 Token、消息加解密选明文 → 提交时微信发签名 GET 验一次。填错一个字就是「请求超时」，没有自助诊断。
+3. **平台限制写得比文档还死。** 用户发一条消息，48 小时内最多下发 **5 条**（45047）、单条 **2048 字节**（45002）、窗口外主动推送直接 **45015**。约等于两天 2–5 轮问答，配额用完只能等对方再说话。
+4. **宿主必须一直开着。** 关掉 DSH 就没有回调；刚启动的 30–40 秒里主线程被初始化占住，回调慢过微信的 5 秒重投窗口。
+
+**如果你的目标是让普通用户零配置用上 DSH**，官方支持的通道是「凭证 + 出站长连接」：
+
+- **飞书自建应用**：官方适配器 `@deepseek-ai/cordis-plugin-im-adapter-lark` 走 `wss://open.feishu.cn/callback/ws` 的 protobuf 长连接。飞书官方文档原话——*“无需提供公网 IP 或域名、无需使用内网穿透工具”*（[使用长连接接收回调](https://open.feishu.cn/document/event-subscription-guide/callback-subscription/step-1-choose-a-subscription-mode/configure-callback-request-address?lang=zh-CN)）。
+- **QQ 官方机器人**：官方适配器 `adapter-qq`，`GET /gateway` 拿地址后连 WebSocket 网关，同样只需要 appId/appSecret。
+
+微信公众号**没有**长连接能力，只有 HTTP 回调推送，所以「零配置」这条路在微信上不存在——这不是适配器没写好，是平台差异。
+
+结论：本插件适合**自己用**，或作为「DSH 的 IM 扩展点能被第三方接上」的参考实现；不适合分发给不想折腾网络和公众号后台的用户。
+
+
 ## 它做什么
 
 ```
@@ -110,6 +129,8 @@ loader 只认依赖清单里声明过的包：patch 里写了 `name`、但 `depe
 | 现象 | 原因 |
 | --- | --- |
 | 后台提交 URL 报「请求超时」 | 隧道没起来，或 QUIC 被墙（换 `--protocol http2`），或路径不是 `/wechat/mp` |
+| 隧道「起来了」但域名解析失败 | quick tunnel 的域名已被 Cloudflare 回收；日志里旧 URL 会被误当成新的，重启前先清空日志再抓 URL |
+| 反复重建隧道后被拒 | 同一出口 IP 建洞过频，接口返回 **429 TooManyRequests**；等冷却或改用命名隧道 |
 | 发消息没反应 | 看 DSH 日志里有没有 `wechat(<appId>): callback listening`；没有就是 Token 没配置、端口没监听 |
 | 插件装好了、端口却不监听 | 包没写进 profile 的 `dependencies`，loader 静默跳过该条目（见「安装」末尾两条） |
 | 昨天还好、今天端口不监听 | `dependencies` 里那条 `file:` 指向的目录被桌面产物重建清掉了；把插件放进 profile 自己的目录（如 `profiles/desktop/plugins/dsh-plugin-wechat-mp`）再指过去 |
